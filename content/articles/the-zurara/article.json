@@ -4,18 +4,22 @@
   "section": "codex",
   "date": "2017-05-31T23:24:00+01:00",
   "modified": null,
+  "author": "Scott",
   "excerpt": "",
   "banner": "media/Screenshot_1874-1.jpg",
   "categories": [
     {
       "category": "Civilisation",
       "subs": [
-        "Generation Ships"
+        "Megaships"
       ]
     }
   ],
   "format": "html",
   "source": "wayback",
   "original_link": "https://canonn.science/codex/the-zurara/",
-  "scripts": true
+  "scripts": true,
+  "linked": [
+    "revisiting-project-dynasty"
+  ]
 }

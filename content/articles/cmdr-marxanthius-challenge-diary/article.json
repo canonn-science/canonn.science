@@ -4,6 +4,7 @@
   "section": "codex",
   "date": "2021-02-01T22:46:49+00:00",
   "modified": null,
+  "author": "LCU No Fool Like One",
   "excerpt": "",
   "banner": "media/pasted-image-0.webp",
   "categories": [
@@ -14,5 +15,8 @@
   ],
   "format": "html",
   "source": "wayback",
-  "original_link": "https://canonn.science/codex/cmdr-marxanthius-challenge-diary/"
+  "original_link": "https://canonn.science/codex/cmdr-marxanthius-challenge-diary/",
+  "linked": [
+    "spansh"
+  ]
 }

@@ -1,0 +1,18 @@
+{
+  "title": "Personal Lore",
+  "slug": "personal-lore",
+  "section": "codex",
+  "date": null,
+  "modified": null,
+  "excerpt": "",
+  "banner": "shared-media/Canonn/Canonn_Logo_Personal_Lore_text.webp",
+  "categories": [
+    {
+      "category": "About Canonn",
+      "subs": []
+    }
+  ],
+  "format": "html",
+  "source": "wayback",
+  "original_link": "https://canonn.science/personal-lore/"
+}

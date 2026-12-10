@@ -3,6 +3,7 @@ import { HttpClient } from '@angular/common/http';
 import { Observable, of } from 'rxjs';
 import { catchError, map, shareReplay, tap } from 'rxjs/operators';
 import type { ArticleSegment } from './article-html';
+import type { EditorData } from '../components/article-editor.model';
 
 export interface Category {
   name: string;
@@ -11,6 +12,8 @@ export interface Category {
   /** Banner image of the most recent article in this topic that has one. */
   image?: string | null;
   latest_date?: string | null;
+  /** On an article's categories: the article is pinned to the top of this category. */
+  pinned?: boolean;
 }
 
 export interface ArticleSummary {
@@ -28,14 +31,25 @@ export interface ArticleSummary {
   source: string;
 }
 
+/** A credited person, with a link to their Contributors sub-category page, if they have one. */
+export interface Credit {
+  name: string;
+  link: string[] | null;
+}
+
 export interface Article extends ArticleSummary {
   modified: string | null;
-  author: string | null;
+  /** Article authors, in credit order; empty when the article has none. */
+  author: Credit[];
+  /** People who contributed research but aren't credited as an author; empty when the article has none. */
+  contributors: Credit[];
   /** Sanitised HTML and widget segments, prepared by tools/build-content.mjs. */
   segments: ArticleSegment[];
   /** True when the article's author opted in to running scripts (reviewed by a maintainer). */
   scripts: boolean;
   original_link: string | null;
+  /** Slugs of articles the author linked to, shown below the article. */
+  linked?: string[];
 }
 
 /** The home > category > sub-category tree, built by tools/build-content.mjs. */
@@ -57,6 +71,8 @@ export interface NavCategory {
   subs: NavSub[];
   /** Articles shown directly in a category that has no sub-categories. */
   articles: string[];
+  /** The synthetic "Contributors" category (one sub per author): shown as a topic tile, but not as a tag pill or breadcrumb on article pages. */
+  contributors?: boolean;
 }
 
 /** One entry of the "recently added / updated" ticker. */
@@ -66,7 +82,7 @@ export interface RecentItem {
   title: string;
   created: string | null;
   updated: string | null;
-  kind: 'new' | 'updated';
+  kind: 'new' | 'updated' | null;
 }
 
 export interface SearchEntry {
@@ -151,6 +167,13 @@ export class ContentService {
   getSearchIndex(): Observable<SearchEntry[]> {
     return this.searchIndex$;
   }
+
+  /** Raw article.json files, taxonomy and inbound links, for the hidden editor (?edit=1). Loaded on demand. */
+  getEditorData(): Observable<EditorData> {
+    return (this.editor$ ??= this.http.get<EditorData>('/assets/content/editor.json').pipe(shareReplay(1)));
+  }
+
+  private editor$?: Observable<EditorData>;
 
   getArticle(slug: string): Observable<Article> {
     return this.http.get<Article>(`/assets/content/articles/${slug}.json`);

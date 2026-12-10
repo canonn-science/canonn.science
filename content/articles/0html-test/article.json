@@ -1,0 +1,18 @@
+{
+  "title": "HMTL Formatting Test Page",
+  "slug": "0html-test",
+  "section": "resources",
+  "date": null,
+  "modified": null,
+  "author": "LilacLight",
+  "excerpt": "",
+  "categories": [
+    {
+      "category": "Obsolete/Incomplete",
+      "subs": []
+    }
+  ],
+  "format": "html",
+  "source": "articles.json",
+  "original_link": null
+}

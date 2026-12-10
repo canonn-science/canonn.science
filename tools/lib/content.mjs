@@ -11,7 +11,7 @@ export const SHARED = path.join(CONTENT, 'shared-media');
 const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const SECTION = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const ISO = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?(Z|[+-]\d{2}:\d{2})?)?$/;
-const KEYS = ['title', 'slug', 'section', 'date', 'modified', 'excerpt', 'banner', 'categories', 'format', 'source', 'original_link', 'scripts', 'author'];
+const KEYS = ['title', 'slug', 'section', 'date', 'modified', 'excerpt', 'banner', 'categories', 'format', 'source', 'original_link', 'scripts', 'author', 'contributors', 'linked'];
 /** `source` values written by the archive migration. Their articles get leniency (no date, no category). */
 export const LEGACY_SOURCES = new Set(['wayback', 'articles.json', 'manual']);
 
@@ -57,6 +57,31 @@ export function renderBody(raw, format) {
   return raw;
 }
 
+/** Normalizes `meta.author` (string or array) to an array of names, or []. */
+export function toNames(value) {
+  if (value == null) return [];
+  return Array.isArray(value) ? value : [value];
+}
+
+/**
+ * Validates a field that holds a person's name or names (`author`, `contributors`).
+ * `author` may be a plain string or an array of strings; `contributors` (with `arrayOnly`) must be an array.
+ */
+export function checkNameOrNames(slug, meta, key, err, { arrayOnly = false, max = 8 } = {}) {
+  const value = meta[key];
+  if (value == null) return;
+  if (arrayOnly && !Array.isArray(value)) { err(slug, `${key} must be an array of names`); return; }
+  if (!Array.isArray(value) && typeof value !== 'string') { err(slug, `${key} must be a string or an array of names`); return; }
+  const names = toNames(value);
+  if (names.length === 0) { err(slug, `${key} must not be an empty array`); return; }
+  if (names.length > max) { err(slug, `${key} must have at most ${max} names`); return; }
+  if (new Set(names).size !== names.length) { err(slug, `${key} contains a duplicate name`); return; }
+  for (const name of names) {
+    if (typeof name !== 'string' || !name.trim() || name.length > 200) { err(slug, `each ${key} name must be plain text, max 200 characters`); return; }
+    if (/[<>]/.test(name)) { err(slug, `each ${key} name must be plain text (no < or >)`); return; }
+  }
+}
+
 /**
  * Loads every article folder. Returns { articles, errors, warnings }.
  * Each article: { slug, dir, meta, format, raw, html, legacy }.
@@ -97,10 +122,16 @@ export function loadArticles(taxonomy) {
     if (meta.date == null && !legacy) err(slug, 'date is required');
     if (meta.excerpt != null && (typeof meta.excerpt !== 'string' || meta.excerpt.length > 600)) err(slug, 'excerpt must be plain text, max 600 characters');
     if (meta.excerpt && /[<>]/.test(meta.excerpt)) err(slug, 'excerpt must be plain text (no < or >)');
-    if (meta.author != null && (typeof meta.author !== 'string' || !meta.author.trim() || meta.author.length > 200)) err(slug, 'author must be plain text, max 200 characters');
-    if (meta.author && /[<>]/.test(meta.author)) err(slug, 'author must be plain text (no < or >)');
+    checkNameOrNames(slug, meta, 'author', err, { max: 8 });
+    checkNameOrNames(slug, meta, 'contributors', err, { arrayOnly: true, max: 60 });
     if (meta.scripts != null && typeof meta.scripts !== 'boolean') err(slug, 'scripts must be true or false');
     if (meta.original_link != null && !/^https?:\/\//.test(meta.original_link)) err(slug, 'original_link must be an http(s) URL');
+
+    if (meta.linked != null) {
+      if (!Array.isArray(meta.linked) || meta.linked.length > 24 || meta.linked.some((l) => typeof l !== 'string' || !SLUG.test(l))) err(slug, 'linked must be an array of up to 24 article slugs');
+      else if (meta.linked.includes(slug)) err(slug, 'linked must not include the article itself');
+      else if (new Set(meta.linked).size !== meta.linked.length) err(slug, 'linked contains a duplicate slug');
+    }
 
     if (!Array.isArray(meta.categories)) err(slug, 'categories must be an array');
     else {
@@ -109,6 +140,7 @@ export function loadArticles(taxonomy) {
         const subs = subsOf.get(c?.category);
         if (!subs) { err(slug, `unknown category "${c?.category}" (see content/taxonomy.json)`); continue; }
         if (!Array.isArray(c.subs)) { err(slug, `category "${c.category}": subs must be an array`); continue; }
+        if (c.pinned != null && typeof c.pinned !== 'boolean') err(slug, `category "${c.category}": pinned must be true or false`);
         for (const s of c.subs) if (!subs.has(s)) err(slug, `unknown sub-category "${s}" in "${c.category}"`);
       }
     }

@@ -8,10 +8,11 @@
 //   content/articles/<slug>.json   (sanitised, pre-segmented article)
 //   media/<slug>/...  media/_shared/...
 //   public/recently-updated.json   static feed for external tools, served at the site root
+//   public/feed.json               WordPress-REST-shaped feed for the EDMC Canonn plugin etc.
 import { copyFileSync, linkSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { ROOT, sanitizeBody, rewriteMediaUrl } from './lib/policy.mjs';
-import { loadArticles, loadTaxonomy, resolveMedia, isExternalBannerOk, walk, SHARED, ARTICLES } from './lib/content.mjs';
+import { loadArticles, loadTaxonomy, resolveMedia, isExternalBannerOk, walk, SHARED, ARTICLES, toNames } from './lib/content.mjs';
 import { splitLegacyWidgets, moveHeadingAnchors } from './lib/legacy.mjs';
 import { loadGitDates } from './lib/gitdates.mjs';
 
@@ -67,12 +68,14 @@ for (const a of articles) {
     modified: meta.modified ?? null,
     // Newest of the declared `modified` date and the last real git change, never before `date`.
     updated: later(later(meta.date ?? null, meta.modified ?? null), gitDates.latest.get(slug) ?? null),
-    author: meta.author ?? null,
+    authorNames: toNames(meta.author),
+    contributorNames: toNames(meta.contributors),
     excerpt: meta.excerpt || (text.length > 200 ? text.slice(0, 197).trimEnd() + '…' : text),
     banner_image: bannerFile ? rewriteMediaUrl(meta.banner, slug) : meta.banner && isExternalBannerOk(meta.banner) ? meta.banner : null,
     source: meta.source ?? 'community',
     scripts: meta.scripts === true,
     original_link: meta.original_link ?? null,
+    linked: Array.isArray(meta.linked) ? meta.linked : [],
     placements: meta.categories,
     segments,
     text,
@@ -87,7 +90,9 @@ for (const f of walk(SHARED)) place(f, path.join(OUT, 'media', '_shared', path.r
 
 // ---------------------------------------------------------------- navigation
 const dateKey = (s) => built.get(s).date ?? '';
-const newestFirst = (slugs) => [...new Set(slugs)].sort((x, y) => dateKey(y).localeCompare(dateKey(x)));
+// Articles pinned in a category (`"pinned": true` on its entry in article.json) come first, then newest first.
+const pinnedIn = (slug, category) => built.get(slug).placements.some((p) => p.category === category && p.pinned === true);
+const newestFirst = (slugs, category) => [...new Set(slugs)].sort((x, y) => Number(pinnedIn(y, category)) - Number(pinnedIn(x, category)) || dateKey(y).localeCompare(dateKey(x)));
 
 // category -> sub|null -> slugs
 const tree = new Map(taxonomy.categories.map((c) => [c.name, new Map([[null, []], ...c.subs.map((s) => [s, []])])]));
@@ -102,10 +107,10 @@ const catSlugs = new Set();
 const categories = [];
 for (const c of taxonomy.categories) {
   const subs = tree.get(c.name);
-  const cat = { name: c.name, slug: slugify(c.name, catSlugs), description: c.description ?? null, subs: [], articles: newestFirst(subs.get(null)) };
+  const cat = { name: c.name, slug: slugify(c.name, catSlugs), description: c.description ?? null, subs: [], articles: newestFirst(subs.get(null), c.name) };
   const subSlugs = new Set();
   for (const [name, slugs] of subs) {
-    if (name !== null && slugs.length) cat.subs.push({ name, slug: slugify(name, subSlugs), articles: newestFirst(slugs) });
+    if (name !== null && slugs.length) cat.subs.push({ name, slug: slugify(name, subSlugs), articles: newestFirst(slugs, c.name) });
   }
   if (cat.subs.length && cat.articles.length) {
     cat.subs.push({ name: taxonomy.otherName, slug: slugify(taxonomy.otherName, subSlugs), articles: cat.articles });
@@ -113,6 +118,44 @@ for (const c of taxonomy.categories) {
   }
   cat.count = cat.subs.reduce((n, s) => n + s.articles.length, 0) + cat.articles.length;
   if (cat.count) categories.push(cat);
+}
+
+// Synthetic "Contributors" category: one sub-category per person, grouping articles by
+// `article.author`/`article.contributors` (not a real taxonomy category - see issue #177).
+// Not recorded anywhere in article.json; built purely from the per-article records already
+// loaded above. An article may credit several people (authors and/or contributors), and the
+// same person can appear on many articles; everyone gets one shared sub-category page listing
+// every article that credits them either way. Flagged `contributors: true` so the frontend can
+// show it as a home-page topic tile without also turning it into a tag pill / breadcrumb entry
+// on every article page - each person's name is linked directly from the byline instead
+// (see `personLink` below).
+const personLink = new Map(); // person name -> routerLink commands for their sub-category page
+{
+  const byPerson = new Map();
+  for (const rec of built.values()) {
+    for (const name of [...rec.authorNames, ...rec.contributorNames]) {
+      (byPerson.get(name) ?? byPerson.set(name, new Set()).get(name)).add(rec.slug);
+    }
+  }
+  const personNames = [...byPerson.keys()].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+  const subSlugs = new Set();
+  const cat = {
+    name: 'Contributors',
+    slug: slugify('Contributors', catSlugs),
+    description: 'Articles grouped by the Commander or author who wrote them.',
+    contributors: true,
+    subs: personNames.map((person) => ({
+      name: person,
+      slug: slugify(person, subSlugs),
+      articles: [...byPerson.get(person)].sort((x, y) => dateKey(y).localeCompare(dateKey(x))),
+    })),
+    articles: [],
+  };
+  cat.count = cat.subs.reduce((n, s) => n + s.articles.length, 0);
+  if (cat.count) {
+    categories.push(cat);
+    for (const sub of cat.subs) personLink.set(sub.name, ['/topics', cat.slug, sub.slug]);
+  }
 }
 
 // Thumbnails: handed out greedily so no two tiles share a picture if it can be avoided.
@@ -131,8 +174,13 @@ for (const c of categories) {
 }
 
 // ---------------------------------------------------------------- per-article category info
+// Contributors is excluded here: it should show up as a home-page topic tile, but not as a
+// tag pill or breadcrumb entry on every article page (the author's name is linked instead).
 const topCats = new Map();
-for (const c of categories) for (const s of new Set(allOf(c))) (topCats.get(s) ?? topCats.set(s, []).get(s)).push({ name: c.name, slug: c.slug });
+for (const c of categories) {
+  if (c.contributors) continue;
+  for (const s of new Set(allOf(c))) (topCats.get(s) ?? topCats.set(s, []).get(s)).push({ name: c.name, slug: c.slug, pinned: pinnedIn(s, c.name) });
+}
 
 const manifest = [...built.values()]
   .map((r) => ({ slug: r.slug, section: r.section, title: r.title, date: r.date, updated: r.updated, excerpt: r.excerpt, categories: topCats.get(r.slug) ?? [], banner_image: r.banner_image, source: r.source }))
@@ -157,9 +205,11 @@ for (const t of topicList) {
 
 write('content/manifest.json', manifest);
 // Recently added / updated. "new" = first appeared in this repo's git history within the last day
-// (so a migrated article with an old `date` still shows as "new" rather than "updated"); anything
-// else is "updated". Falls back to comparing `date`/`updated` when git history isn't available.
-const DAY = 86_400_000;
+// (so a migrated article with an old `date` still shows as "new" rather than "updated"), and
+// stays "new" for that whole period even if its body is edited meanwhile. Otherwise it is "updated" only
+// if its body really changed after it first appeared (see lib/gitdates.mjs); an article that is neither
+// new nor updated gets kind null (no badge). Falls back to comparing `date`/`updated` without git history.
+const NEW_FOR = 86_400_000;
 const now = Date.now();
 const activity = (r) => Date.parse(r.updated ?? r.date ?? '') || 0;
 const recentAll = [...built.values()]
@@ -168,15 +218,17 @@ const recentAll = [...built.values()]
   .map((r) => {
     const firstSeen = gitDates.first.get(r.slug) ?? null;
     const isNew = firstSeen
-      ? now - Date.parse(firstSeen) <= DAY
-      : Boolean(r.date) && Date.parse(r.updated) - Date.parse(r.date) <= DAY;
+      ? now - Date.parse(firstSeen) <= NEW_FOR
+      : Boolean(r.date) && Date.parse(r.updated) - Date.parse(r.date) <= NEW_FOR;
+    const base = Date.parse(firstSeen ?? r.date ?? '') || 0;
+    const isUpdated = Date.parse(r.updated ?? '') > base;
     return {
       slug: r.slug,
       section: r.section,
       title: r.title,
       created: r.date,
       updated: r.updated,
-      kind: isNew ? 'new' : 'updated',
+      kind: isNew ? 'new' : isUpdated ? 'updated' : null,
     };
   });
 const SITE = 'https://' + readFileSync(path.join(ROOT, 'public', 'CNAME'), 'utf8').trim();
@@ -186,14 +238,53 @@ write('content/navigation.json', { categories, recent: recentAll.slice(0, 10) })
 // Plain static JSON at the site root, for tools that cannot run JavaScript.
 write('public/recently-updated.json', JSON.stringify({
   generated: new Date().toISOString(),
-  note: 'Most recently created or updated articles, newest first. kind is "new" or "updated".',
+  note: 'Most recently created or updated articles, newest first. kind is "new", "updated" or null (neither).',
   articles: recentAll.slice(0, 50).map((r) => ({ title: r.title, url: articleUrl(r), created: r.created, updated: r.updated, kind: r.kind })),
 }, null, 2) + '\n');
+// WordPress-REST-compatible feed for external tools built against that shape, newest-published-
+// first: the EDMC Canonn plugin's news ticker reads `link`/`title.rendered`; the Bluesky archive
+// bot additionally wants `id` (used as its de-dup key), `excerpt.rendered` and an image to embed,
+// which it used to get from the old `/wp-json/wp/v2/posts` endpoint's featured-media link chain.
+// `image` is that image's absolute URL directly, or null when the article has none.
+write('public/feed.json', JSON.stringify(manifest.slice(0, 10).map((r) => ({
+  id: r.slug,
+  date: r.date,
+  link: articleUrl(r),
+  title: { rendered: r.title },
+  excerpt: { rendered: r.excerpt },
+  image: r.banner_image ? (r.banner_image.startsWith('/') ? SITE + r.banner_image : r.banner_image) : null,
+}))));
 write('content/categories.json', topicList);
 write('content/search-index.json', searchIndex);
+
+// Data for the hidden article.json editor (?edit=1). Only fetched when the editor is opened.
+// `inbound` = articles whose body links to this one; `linkedBy` = articles listing it in `linked`.
+const ownHost = /^https?:\/\/(?:www\.)?(?:canonn\.science|science\.canonn\.tech)(?=[/?#]|$)/i;
+const inbound = new Map([...built.keys()].map((k) => [k, new Set()]));
+const linkedBy = new Map([...built.keys()].map((k) => [k, new Set()]));
 for (const r of built.values()) {
-  const { placements, text, ...publish } = r;
-  write(`content/articles/${r.slug}.json`, { ...publish, categories: topCats.get(r.slug) ?? [] });
+  const html = r.segments.map((seg) => seg.html ?? '').join(' ');
+  for (const m of html.matchAll(/href\s*=\s*"([^"]+)"/gi)) {
+    const href = m[1].replace(ownHost, '');
+    if (!href.startsWith('/')) continue;
+    const last = href.split(/[?#]/)[0].split('/').filter(Boolean).pop()?.toLowerCase();
+    if (last && last !== r.slug && inbound.has(last)) inbound.get(last).add(r.slug);
+  }
+  for (const l of r.linked) if (linkedBy.has(l) && l !== r.slug) linkedBy.get(l).add(r.slug);
+}
+write('content/editor.json', {
+  taxonomy: { otherName: taxonomy.otherName, categories: taxonomy.categories.map((c) => ({ name: c.name, subs: c.subs })) },
+  articles: Object.fromEntries(articles.map((a) => [a.slug, { meta: a.meta, inbound: [...inbound.get(a.slug)].sort(), linkedBy: [...linkedBy.get(a.slug)].sort() }])),
+});
+for (const r of built.values()) {
+  const { placements, text, authorNames, contributorNames, ...publish } = r;
+  const withLink = (name) => ({ name, link: personLink.get(name) ?? null });
+  write(`content/articles/${r.slug}.json`, {
+    ...publish,
+    categories: topCats.get(r.slug) ?? [],
+    author: authorNames.map(withLink),
+    contributors: contributorNames.map(withLink),
+  });
 }
 
 const unsorted = [...built.values()].filter((r) => !topCats.has(r.slug)).length;
